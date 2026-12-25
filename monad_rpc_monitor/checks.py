@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, asdict
+from threading import Event
 from typing import Any
 
 from .config import Config, Endpoint, Thresholds
@@ -55,7 +57,7 @@ class Sample:
     chain_id: int | None = None
     client: str | None = None
     error: str | None = None
-    consistency: str | None = None  # "ok" | "mismatch" | "unavailable" | None (not checked)
+    consistency: str | None = None  # ok, mismatch, unavailable, inconclusive or not checked
     consistency_block: int | None = None
     consistency_hash: str | None = None
 
@@ -73,6 +75,8 @@ class NetworkSummary:
     consistency_block: int | None = None
     canonical_hash: str | None = None
     mismatching: list[str] = field(default_factory=list)
+    hash_responses: int = 0
+    consistency_status: str = "not_checked"
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -89,11 +93,11 @@ def _probe_basic(ep: Endpoint, thr: Thresholds) -> Sample:
         sample.block = hex_to_int(r.result)
         sample.latency_ms = round(r.latency_ms, 1)
     except HttpError as exc:
-        sample.status = "rate_limited" if exc.kind == "rate_limited" else "down"
+        sample.status = {"rate_limited": "rate_limited", "bad_response": "degraded"}.get(exc.kind, "down")
         sample.error = str(exc)
         return sample
     except RpcError as exc:
-        sample.status = "degraded"
+        sample.status = "rate_limited" if _is_rate_limit(exc) else "degraded"
         sample.error = str(exc)
         return sample
     except (ValueError, TypeError) as exc:
@@ -119,32 +123,70 @@ def _probe_block_hash(ep: Endpoint, thr: Thresholds, number: int) -> tuple[str |
         r = call(ep.url, "eth_getBlockByNumber", [hex(number), False], timeout=thr.timeout_s, headers=ep.headers)
     except (HttpError, RpcError) as exc:
         return None, str(exc)
-    if not isinstance(r.result, dict) or "hash" not in r.result:
+    if not isinstance(r.result, dict):
         return None, "block not available"
-    return str(r.result["hash"]).lower(), None
+    try:
+        height = hex_to_int(r.result.get("number"))
+    except ValueError:
+        return None, "missing or invalid block number"
+    if height != number:
+        return None, f"requested block {number}, got {height}"
+    value = r.result.get("hash")
+    if not isinstance(value, str) or not re.fullmatch(r"0x[0-9a-fA-F]{64}", value):
+        return None, "invalid block hash"
+    return value.lower(), None
 
 
-def probe_methods(ep: Endpoint, thr: Thresholds, head: int) -> dict[str, dict]:
+def _is_rate_limit(error: RpcError) -> bool:
+    message = error.message.lower()
+    return any(s in message for s in ("rate limit", "rate-limit", "too many requests", "quota exceeded"))
+
+
+def _method_support(error: RpcError) -> bool | None:
+    """Distinguish a method unavailable to this account from an inconclusive probe."""
+    if _is_rate_limit(error):
+        return None
+    message = error.message.lower()
+    if error.code == METHOD_NOT_FOUND or any(s in message for s in (
+        "method not found", "not supported", "unsupported", "not available on",
+        "not on free plan", "not allowed", "method disabled", "method is disabled",
+        "not enabled", "requires an api key", "not whitelisted", "does not exist",
+    )):
+        return False
+    return None
+
+
+def probe_methods(ep: Endpoint, thr: Thresholds, head: int, stop: Event | None = None) -> dict[str, dict]:
     """Slow probe: which JSON-RPC methods does this endpoint serve?
 
-    Returns {probe_key: {"supported": bool, "latency_ms": float|None, "error": str|None}}.
-    A method counts as supported when the node answers without a
-    "method not found" error. Argument errors (e.g. an unsupported tag) are reported
-    as unsupported with the message preserved, since callers cannot use them anyway.
+    Only a successful result confirms support. Ambiguous failures stay unknown.
     """
     out: dict[str, dict] = {}
+    # Avoid spending a full timeout on every method when a provider disappears.
+    deadline = time.monotonic() + 3 * thr.timeout_s
     for key, params_fn, _desc in METHOD_PROBES:
+        if stop and stop.is_set():
+            return out
+        if time.monotonic() >= deadline:
+            out[key] = {"supported": None, "latency_ms": None, "error": "probe time budget reached"}
+            continue
         method = key.split(":")[0]
         try:
             r = call(ep.url, method, params_fn(head), timeout=thr.timeout_s, headers=ep.headers)
+            if r.result is None:
+                out[key] = {"supported": None, "latency_ms": None, "error": "empty result"}
+                continue
             out[key] = {"supported": True, "latency_ms": round(r.latency_ms, 1), "error": None}
+            if method == "eth_newFilter":
+                try:
+                    call(ep.url, "eth_uninstallFilter", [r.result], timeout=thr.timeout_s, headers=ep.headers)
+                except (HttpError, RpcError):
+                    pass  # The gateway may expire filters automatically.
         except RpcError as exc:
-            supported = exc.code != METHOD_NOT_FOUND and "not found" not in exc.message.lower() \
-                and "not supported" not in exc.message.lower() and "unsupported" not in exc.message.lower()
-            out[key] = {"supported": supported, "latency_ms": None, "error": exc.message[:120]}
+            out[key] = {"supported": _method_support(exc), "latency_ms": None, "error": exc.message[:120]}
         except HttpError as exc:
-            # transport failures tell us nothing about support; mark as unknown
-            out[key] = {"supported": None, "latency_ms": None, "error": str(exc)[:120]}
+            supported = False if exc.kind == "unauthorized" else None
+            out[key] = {"supported": supported, "latency_ms": None, "error": str(exc)[:120]}
     return out
 
 
@@ -171,7 +213,7 @@ def run_cycle(cfg: Config, *, workers: int = 16) -> tuple[list[Sample], dict[str
         heads = [s.block for s in group if s.block is not None and s.status in ("healthy", "slow", "lagging")]
         best = max(heads) if heads else None
         for s in group:
-            if s.block is not None and best is not None:
+            if s.status == "healthy" and s.block is not None and best is not None:
                 s.lag = best - s.block
             if s.status == "healthy":
                 if s.lag is not None and s.lag > thr.lag_blocks:
@@ -205,10 +247,12 @@ def run_cycle(cfg: Config, *, workers: int = 16) -> tuple[list[Sample], dict[str
                 else:
                     s.consistency_hash = h
                     hashes[h] = hashes.get(h, 0) + 1
-            if hashes:
-                canonical = max(hashes.items(), key=lambda kv: kv[1])[0]
-                summary.consistency_block = target
+            summary.consistency_block = target
+            summary.hash_responses = sum(hashes.values())
+            canonical, votes = max(hashes.items(), key=lambda kv: kv[1], default=(None, 0))
+            if votes >= 2 and votes * 2 > summary.hash_responses:
                 summary.canonical_hash = canonical
+                summary.consistency_status = "agreed" if len(hashes) == 1 else "mismatch"
                 for s in candidates:
                     if s.consistency_hash is None:
                         continue
@@ -219,6 +263,11 @@ def run_cycle(cfg: Config, *, workers: int = 16) -> tuple[list[Sample], dict[str
                         s.status = "degraded"
                         s.error = f"block {target} hash differs from majority"
                         summary.mismatching.append(s.endpoint)
+            else:
+                summary.consistency_status = "insufficient" if summary.hash_responses < 2 else "no_majority"
+                for s in candidates:
+                    if s.consistency_hash is not None:
+                        s.consistency = "inconclusive"
             summary.endpoints_healthy = sum(1 for s in group if s.status == "healthy")
         summaries[net_name] = summary
 

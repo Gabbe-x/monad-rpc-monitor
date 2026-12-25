@@ -58,5 +58,6 @@ def render(snapshot: dict) -> str:
         sample("monad_network_endpoints", {"network": n}, s["endpoints_total"])
 
     metric("monad_rpc_monitor_last_run_timestamp", "gauge", "Unix time of the last completed probe cycle")
-    lines.append(f"monad_rpc_monitor_last_run_timestamp {snapshot['generated_at']}")
+    completed = snapshot.get("last_probe_at", snapshot["generated_at"])
+    lines.append(f"monad_rpc_monitor_last_run_timestamp {completed or 0}")
     return "\n".join(lines) + "\n"

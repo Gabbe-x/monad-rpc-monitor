@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import http.client
 import json
+import re
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
-USER_AGENT = "monad-rpc-monitor/0.1 (+https://github.com/Gabbe-x/monad-rpc-monitor)"
+from . import __version__
+
+USER_AGENT = f"monad-rpc-monitor/{__version__} (+https://github.com/Gabbe-x/monad-rpc-monitor)"
 
 # JSON-RPC 2.0 error code for "method not found"
 METHOD_NOT_FOUND = -32601
@@ -40,6 +44,16 @@ class RpcResult:
     latency_ms: float
 
 
+def _rpc_error(error: Any) -> RpcError:
+    if not isinstance(error, dict):
+        return RpcError(0, str(error))
+    try:
+        code = int(error.get("code", 0))
+    except (ValueError, TypeError, OverflowError):
+        code = 0
+    return RpcError(code, str(error.get("message", "")))
+
+
 def call(
     url: str,
     method: str,
@@ -62,12 +76,13 @@ def call(
         # Some gateways (dRPC, Tenderly...) answer unknown methods with HTTP 4xx and a
         # JSON-RPC error body. Surface that as an RpcError so support detection works.
         try:
-            body = exc.read()
+            with exc:
+                body = exc.read()
             err = json.loads(body).get("error") if body else None
         except Exception:  # noqa: BLE001
             err = None
-        if isinstance(err, dict) and status not in (429, 401, 402, 403):
-            raise RpcError(int(err.get("code", 0)), str(err.get("message", ""))) from exc
+        if isinstance(err, dict) and 400 <= status < 500 and status not in (429, 401, 402, 403):
+            raise _rpc_error(err) from exc
         if status == 429:
             raise HttpError("rate_limited", "HTTP 429 Too Many Requests", status) from exc
         if status in (401, 402, 403):
@@ -79,7 +94,7 @@ def call(
         raise HttpError(kind, reason) from exc
     except TimeoutError as exc:
         raise HttpError("timeout", "request timed out") from exc
-    except OSError as exc:
+    except (OSError, http.client.HTTPException) as exc:
         raise HttpError("unreachable", str(exc)) from exc
     latency_ms = (time.perf_counter() - started) * 1000.0
 
@@ -90,16 +105,15 @@ def call(
     if not isinstance(data, dict):
         raise HttpError("bad_response", "JSON-RPC response is not an object")
     if "error" in data and data["error"] is not None:
-        err = data["error"]
-        if isinstance(err, dict):
-            raise RpcError(int(err.get("code", 0)), str(err.get("message", "")))
-        raise RpcError(0, str(err))
-    return RpcResult(result=data.get("result"), latency_ms=latency_ms)
+        raise _rpc_error(data["error"])
+    if "result" not in data or type(data.get("id")) is not int or data["id"] != 1 or data.get("jsonrpc") != "2.0":
+        raise HttpError("bad_response", "invalid JSON-RPC response envelope")
+    return RpcResult(result=data["result"], latency_ms=latency_ms)
 
 
 def hex_to_int(value: Any) -> int:
-    if isinstance(value, int):
+    if type(value) is int and value >= 0:
         return value
-    if isinstance(value, str):
+    if isinstance(value, str) and re.fullmatch(r"(?:0[xX])?[0-9a-fA-F]+", value):
         return int(value, 16)
     raise ValueError(f"cannot parse {value!r} as hex integer")

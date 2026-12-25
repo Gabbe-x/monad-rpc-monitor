@@ -1,7 +1,9 @@
 import unittest
+from unittest.mock import patch
 
 from monad_rpc_monitor.checks import probe_methods, run_cycle
 from monad_rpc_monitor.config import Config
+from monad_rpc_monitor.rpc import HttpError, RpcError, RpcResult
 
 from tests.fakerpc import FakeNode
 
@@ -41,13 +43,40 @@ class RunCycleTests(unittest.TestCase):
 
     def test_wrong_chain(self):
         with FakeNode(chain_id=143) as a, FakeNode(chain_id=10143) as b:
-            samples, _ = run_cycle(make_config({"a": a, "b": b}, ))
+            samples, summaries = run_cycle(make_config({"a": a, "b": b}))
         by = {s.endpoint: s for s in samples}
         self.assertEqual(by["b"].status, "wrong_chain")
         self.assertIn("expected 143", by["b"].error)
         # a wrong-chain node must not participate in the head / consistency computation
-        self.assertEqual(by["a"].consistency, "ok")
+        self.assertEqual(by["a"].consistency, "inconclusive")
         self.assertIsNone(by["b"].consistency)
+        self.assertIsNone(by["b"].lag)
+        self.assertIsNone(summaries["net"].canonical_hash)
+        self.assertEqual(summaries["net"].consistency_status, "insufficient")
+
+    def test_equal_split_does_not_accuse_first_or_second_provider(self):
+        with FakeNode() as a, FakeNode(hash_seed="bb") as b:
+            samples, summaries = run_cycle(make_config({"a": a, "b": b}))
+        self.assertTrue(all(s.status == "healthy" and s.consistency == "inconclusive" for s in samples))
+        self.assertEqual(summaries["net"].consistency_status, "no_majority")
+        self.assertIsNone(summaries["net"].canonical_hash)
+        self.assertEqual(summaries["net"].mismatching, [])
+
+    def test_malformed_or_wrong_block_does_not_vote(self):
+        with FakeNode() as a, FakeNode() as b:
+            handle = b.handle
+
+            def wrong_block(request):
+                result = handle(request)
+                if request["method"] == "eth_getBlockByNumber":
+                    result["result"]["number"] = "0x1"
+                return result
+
+            b.handle = wrong_block
+            samples, summaries = run_cycle(make_config({"a": a, "b": b}))
+        self.assertEqual(summaries["net"].hash_responses, 1)
+        self.assertEqual(samples[1].consistency, "unavailable")
+        self.assertIsNone(summaries["net"].canonical_hash)
 
     def test_hash_mismatch_flags_minority(self):
         with FakeNode(hash_seed="aa") as a, FakeNode(hash_seed="aa") as b, FakeNode(hash_seed="bb") as c:
@@ -91,6 +120,32 @@ class RunCycleTests(unittest.TestCase):
         self.assertEqual(res["trace_block"]["error"], "Method not found")
         # every probe key is present
         self.assertEqual(len(res), 22)
+
+    def test_free_plan_restrictions_and_transient_errors(self):
+        responses = {
+            "eth_gasPrice": HttpError("unauthorized", "HTTP 403", 403),
+            "trace_block": RpcError(35, "method is not available on free plan"),
+            "eth_getLogs": RpcError(-32601, "Method disabled"),
+            "debug_traceBlockByNumber": RpcError(-32000, "API key is not allowed to access method"),
+            "eth_estimateGas": RpcError(-32602, "Invalid params"),
+            "eth_blockNumber": RpcError(-32005, "Too many requests"),
+            "eth_getBlockReceipts": RpcError(-32603, "Temporary internal error"),
+        }
+
+        def fake_call(url, method, *args, **kwargs):
+            if method in responses:
+                raise responses[method]
+            return RpcResult(None if method == "eth_getBlockByNumber" else "0x1", 1.0)
+
+        with FakeNode() as node, patch("monad_rpc_monitor.checks.call", side_effect=fake_call):
+            cfg = make_config({"a": node})
+            probes = probe_methods(cfg.endpoints[0], cfg.thresholds, 1000)
+            samples, _ = run_cycle(cfg)
+        for key in ("trace_block", "eth_getLogs", "debug_traceBlockByNumber", "eth_gasPrice"):
+            self.assertIs(probes[key]["supported"], False)
+        for key in ("eth_estimateGas", "eth_blockNumber", "eth_getBlockReceipts", "eth_getBlockByNumber:finalized"):
+            self.assertIsNone(probes[key]["supported"])
+        self.assertEqual(samples[0].status, "rate_limited")
 
 
 class ConfigTests(unittest.TestCase):

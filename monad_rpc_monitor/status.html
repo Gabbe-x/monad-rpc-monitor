@@ -1,0 +1,419 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Monad RPC Monitor</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0c0c14;
+  --panel: #15151f;
+  --subtle: #1c1c2a;
+  --line: #2a2a3b;
+  --fg: #f3f2f9;
+  --muted: #aaa9bd;
+  --accent: #b6a4ff;
+  --ok: #57d8ad;
+  --warn: #ffc465;
+  --bad: #ff848d;
+  --info: #82bfff;
+  --empty: #373748;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #f6f6fb; --panel: #fff; --subtle: #f1f0f9; --line: #dfdfeb;
+    --fg: #181827; --muted: #5d5e75; --accent: #5943bf; --ok: #08785c;
+    --warn: #935500; --bad: #ba293e; --info: #235db2; --empty: #d7d9e3;
+  }
+}
+* { box-sizing: border-box }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 14px/1.5 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+main { max-width: 1230px; margin: auto; padding: 32px 24px 48px }
+h1, h2, p { margin: 0 }
+h1 { font-size: clamp(24px, 3vw, 32px); line-height: 1.2; letter-spacing: -.04em }
+h2 { font-size: 19px; letter-spacing: -.02em; margin: 30px 0 12px }
+small, .muted, footer { font-size: 12px; color: var(--muted); font-weight: 400 }
+h2 small { margin-left: 6px; letter-spacing: 0 }
+a { color: var(--accent); text-underline-offset: 3px }
+header, nav, .toolbar, .filters, footer, .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 12px }
+header, .toolbar, footer { justify-content: space-between }
+header { padding-bottom: 20px; border-bottom: 1px solid var(--line) }
+nav { font-size: 13px; gap: 18px }
+nav a { text-decoration: none }
+nav a:hover { text-decoration: underline }
+#age { font-size: 13px; margin-top: 8px; color: var(--muted) }
+#age.stale, #problem { color: var(--warn) }
+#problem:not(:empty) { margin-top: 12px }
+.toolbar { margin: 20px 0 8px }
+button, select {
+  font: inherit; font-size: 13px; border: 1px solid var(--line); background: var(--panel);
+  border-radius: 8px; color: var(--fg); padding: 8px 12px; cursor: pointer; max-width: 100%;
+}
+button:disabled { opacity: .7; cursor: wait }
+button:hover, select:hover { border-color: var(--accent) }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px }
+#run { background: #6545d7; color: white; font-weight: 600; border-color: transparent }
+#run:hover { background: #7757ef }
+#local-note { color: var(--muted); font-size: 13px }
+#local-note:not(:empty) { margin-top: 12px }
+.summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 12px }
+.card, .wrap { background: var(--panel); border: 1px solid var(--line); border-radius: 12px }
+.card { padding: 14px 18px }
+.card strong { display: block; font-size: 22px; letter-spacing: -.025em; font-weight: 600 }
+.card small { display: block }
+.wrap { overflow-x: auto }
+table { width: 100%; border-collapse: collapse; text-align: left; font-size: 13px }
+th { color: var(--muted); background: var(--subtle); font-size: 12px; font-weight: 500; white-space: nowrap }
+th, td { padding: 11px 13px }
+td { border-top: 1px solid var(--line) }
+tr:first-child td { border-top: none }
+td small { display: block }
+td:first-child { overflow-wrap: anywhere }
+.num { text-align: right; white-space: nowrap }
+.name { padding: 0; border: 0; text-align: left; font-weight: 600; background: transparent; overflow-wrap: anywhere }
+.name::before { content: "›"; display: inline-block; color: var(--accent); margin-right: 7px; font-size: 17px; line-height: 1 }
+.name[aria-expanded=true]::before { transform: rotate(90deg) }
+.endpoint:hover, .detail { background: var(--subtle) }
+.endpoint { cursor: pointer }
+.detail td { padding: 15px 18px; overflow-wrap: anywhere }
+.meta { gap: 8px 16px; font-size: 12px; color: var(--muted); margin: 6px 0 }
+.meta code { color: var(--fg); font-size: 13px; user-select: all }
+.meta button { padding: 4px 9px }
+.pill { display: inline-block; padding: 3px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; white-space: nowrap;
+  background: color-mix(in srgb, currentColor 12%, transparent) }
+.healthy { color: var(--ok) }
+.slow, .lagging { color: var(--warn) }
+.rate_limited { color: var(--info) }
+.degraded, .wrong_chain, .down { color: var(--bad) }
+.timeline { display: flex; height: 19px; gap: 2px; min-width: 132px; max-width: 195px }
+.timeline i { flex: 1; background: currentColor; border-radius: 2px }
+.empty { color: var(--empty) }
+.methods { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,245px),1fr)); gap: 5px 16px; margin-top: 14px; font-size: 12px }
+.methods b { display: inline-block; min-width: 17px }
+.methods small { display: inline }
+#incidents td { min-width: 110px; max-width: 380px; overflow-wrap: anywhere }
+footer { margin-top: 26px; gap: 8px 24px }
+@media (max-width: 970px) {
+  .history-col, .percentiles { display: none }
+}
+@media (max-width: 760px) {
+  main { padding: 20px 14px 36px }
+  nav { gap: 14px }
+  .summary { gap: 6px }
+  .card { padding: 10px 9px; min-width: 0 }
+  .card strong { font-size: clamp(14px, 4vw, 20px); overflow-wrap: anywhere }
+  .card small { font-size: 11px }
+  .head, .lag, .up { display: none }
+  th, td { padding: 10px 7px }
+  .filters { width: 100%; gap: 8px }
+  .filters select { flex: 1 1 130px; min-width: 0 }
+  .toolbar { gap: 9px }
+  .name { font-size: 12px }
+  .pill { font-size: 11px; padding: 3px 6px }
+  .detail td { padding: 10px }
+  .local { white-space: normal; max-width: 105px; margin-left: auto }
+  .endpoint td:first-child small { display: none }
+  #incidents thead { position: absolute; clip-path: inset(50%) }
+  #incidents, #incidents tbody, #incidents tr { display: block }
+  #incidents tr { padding: 8px 0 }
+  #incidents tr + tr { border-top: 1px solid var(--line) }
+  #incidents td { display: block; border: 0; max-width: none; padding: 4px 12px }
+  #incidents td[data-label] { display: grid; grid-template-columns: 80px 1fr; justify-items: start }
+  #incidents td[data-label]::before { content: attr(data-label); color: var(--muted) }
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>Monad RPC Monitor</h1>
+      <p id="age" role="status">Loading the latest checks…</p>
+    </div>
+    <nav aria-label="Resources">
+      <a href="api/v1/status.json">JSON feed</a>
+      <a href="metrics">Metrics</a>
+      <a href="https://monad-validators.vercel.app">Validators ↗</a>
+      <a href="https://github.com/Gabbe-x/monad-rpc-monitor">GitHub ↗</a>
+    </nav>
+  </header>
+  <p id="problem" role="alert"></p>
+  <div class="toolbar">
+    <div class="filters">
+      <select id="network" aria-label="Network"><option value="">All networks</option></select>
+      <select id="method" aria-label="Required RPC method"><option value="">All methods</option></select>
+      <select id="sort" aria-label="Sort endpoints">
+        <option value="uptime">Highest uptime</option>
+        <option value="latency">Lowest latency</option>
+        <option value="lag">Lowest lag</option>
+        <option value="name">Name A–Z</option>
+      </select>
+    </div>
+    <button id="run" hidden aria-describedby="probe-info">Test from my browser</button>
+  </div>
+  <small id="probe-info" hidden>Runs two read-only requests per visible public RPC. Providers can see your IP address.</small>
+  <p id="local-note" role="status"></p>
+  <div id="root"></div>
+  <h2>Recent incidents</h2>
+  <div class="wrap">
+    <table id="incidents">
+      <thead><tr><th>Network</th><th>Endpoint</th><th>Status</th><th>Started</th><th>Duration</th><th>Detail</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+  <footer>
+    <p id="thresholds"></p>
+    <p>Uptime is based on observed samples. Gray marks indicate gaps.</p>
+  </footer>
+</main>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const network = byId("network");
+const method = byId("method");
+const sort = byId("sort");
+const run = byId("run");
+const expanded = new Set();
+const results = new Map();
+let snapshot;
+let loading = false;
+let checking = false;
+
+const esc = value => String(value ?? "").replace(/[&<>"]/g, c =>
+  ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"})[c]);
+const number = value => value == null ? "–" : Number(value).toLocaleString("en-US");
+const count = (n, label) => number(n) + " " + label + (n === 1 ? "" : "s");
+const ms = value => value == null ? "–" : Math.round(value) + " ms";
+const stamp = t => new Date(t * 1000).toLocaleString();
+const ago = seconds => {
+  const s = Math.max(0, Math.floor(seconds));
+  if (s < 60) return s + "s";
+  if (s < 3600) return Math.floor(s / 60) + "m";
+  if (s < 86400) return Math.floor(s / 3600) + "h " + Math.floor(s % 3600 / 60) + "m";
+  return Math.floor(s / 86400) + "d " + Math.floor(s % 86400 / 3600) + "h";
+};
+function statusPill(status) {
+  return '<span class="pill ' + esc(status) + '">' + esc(status.replaceAll("_", " ")) + '</span>';
+}
+function showAge() {
+  if (!snapshot) return;
+  const time = snapshot.last_probe_at ?? snapshot.generated_at;
+  const age = Date.now() / 1000 - time;
+  const stale = age > (snapshot.stale_after_s ?? (snapshot.static_export ? 1800 : 90));
+  const tag = snapshot.static_export ? "Scheduled snapshot" : "Latest probe";
+  byId("age").classList.toggle("stale", stale);
+  byId("age").textContent = snapshot.endpoints.length
+    ? (stale ? "Stale data · " : "") + tag + " " + ago(age) + " ago · " + stamp(time)
+    : "Waiting for the first probe…";
+}
+function timeline(buckets) {
+  const bars = buckets.map(b => {
+    const title = stamp(b.t) + " · " + (b.status || "no data") + " · " + count(b.n, "sample") + " · " + ms(b.latency_ms);
+    return '<i class="' + esc(b.status || "empty") + '" title="' + esc(title) + '"></i>';
+  });
+  return '<div class="timeline">' + bars.join("") + "</div>";
+}
+function methodList(ep) {
+  if (!ep.methods) return '<p class="muted">No method results yet.</p>';
+  const items = snapshot.method_probes.map(probe => {
+    const result = ep.methods[probe.key];
+    const supported = result?.supported;
+    const icon = supported == null ? '<b class="muted">?</b>' :
+      supported ? '<b class="healthy">✓</b>' : '<b class="down">✕</b>';
+    const detail = result?.error || probe.description;
+    return '<span title="' + esc(detail) + '">' + icon + esc(probe.key) +
+      (result?.latency_ms != null ? ' <small>' + ms(result.latency_ms) + '</small>' : '') + '</span>';
+  });
+  return '<div class="methods">' + items.join("") + '</div>';
+}
+function matches(ep) {
+  return (!network.value || ep.network === network.value) &&
+    (!method.value || ep.methods?.[method.value]?.supported === true);
+}
+function sortedEndpoints(list) {
+  const byLatency = (a,b) => (a.latency_ms ?? Infinity) - (b.latency_ms ?? Infinity);
+  return list.sort((a,b) => {
+    if (sort.value === "name") return a.endpoint.localeCompare(b.endpoint);
+    if (sort.value === "lag") return (a.lag ?? Infinity) - (b.lag ?? Infinity) || byLatency(a,b);
+    if (sort.value === "latency") return byLatency(a,b);
+    return (b.uptime_pct ?? -1) - (a.uptime_pct ?? -1) || byLatency(a,b);
+  });
+}
+function details(ep, index) {
+  const hash = ep.consistency_hash ? " · " + esc(ep.consistency_hash) : "";
+  const probeTime = ep.methods_ts ? " · Methods checked " + esc(stamp(ep.methods_ts)) : "";
+  return '<tr class="detail" id="detail-' + index + '"' + (expanded.has(ep.endpoint) ? "" : " hidden") + '><td colspan="8">' +
+    '<div class="meta"><code>' + esc(ep.url) + '</code><button data-copy="' + index + '">Copy URL</button></div>' +
+    (ep.error ? '<div class="down">' + esc(ep.error) + '</div>' : '') +
+    '<div class="meta">Head ' + number(ep.block) + ' · Lag ' + number(ep.lag) + ' · ' + count(ep.samples, "sample") +
+    ' · p50 / p95 ' + ms(ep.p50_ms) + ' / ' + ms(ep.p95_ms) + ' · ' + esc(ep.client) + '</div>' +
+    '<div class="meta">Consistency · ' + esc(ep.consistency || "not checked") + hash + '</div>' +
+    '<div class="meta">Availability · ' + uptime(ep) + timeline(ep.timeline) + probeTime + '</div>' +
+    methodList(ep) + '</td></tr>';
+}
+const uptime = ep => ep.uptime_pct == null ? "–" : ep.uptime_pct.toFixed(2) + "%";
+function row(ep) {
+  const index = snapshot.endpoints.indexOf(ep);
+  const local = results.get(ep.endpoint);
+  const name = ep.network === "testnet" ? ep.endpoint.replace(/^testnet-/, "") : ep.endpoint;
+  const localText = local ? '<small class="local">' + esc(local) + '</small>' : "";
+  return '<tr class="endpoint" data-index="' + index + '"><td>' +
+    '<button class="name" aria-controls="detail-' + index + '" aria-expanded="' + expanded.has(ep.endpoint) + '">' +
+    esc(name) + '</button><small>' + esc(ep.provider) + '</small></td>' +
+    '<td>' + statusPill(ep.status) + '</td><td class="num">' + ms(ep.latency_ms) + localText + '</td>' +
+    '<td class="num head">' + number(ep.block) + '</td><td class="num lag">' + number(ep.lag) + '</td>' +
+    '<td class="num up">' + uptime(ep) + '<small>' + count(ep.samples, "probe") + '</small></td>' +
+    '<td class="num percentiles">' + ms(ep.p50_ms) + ' / ' + ms(ep.p95_ms) + '</td>' +
+    '<td class="history-col">' + timeline(ep.timeline) + '</td></tr>' + details(ep, index);
+}
+function renderNetwork(key, net) {
+  const endpoints = sortedEndpoints(snapshot.endpoints.filter(e => e.network === key && matches(e)));
+  const votes = net.hash_responses ?? snapshot.endpoints.filter(e => e.network === key && e.consistency_hash).length;
+  let agreement = "Insufficient data";
+  if (net.consistency_status === "no_majority") agreement = "No majority";
+  else if (net.canonical_hash && votes >= 2) {
+    agreement = net.mismatching.length ? net.mismatching.length + " divergent" : votes + " agree";
+  }
+  const stats =
+    '<div class="card"><small>Best head</small><strong>' + number(net.best_block) + '</strong></div>' +
+    '<div class="card"><small>Healthy RPCs</small><strong>' + net.endpoints_healthy + ' / ' + net.endpoints_total + '</strong></div>' +
+    '<div class="card"><small>Hash agreement</small><strong title="Block ' + number(net.consistency_block) + '">' + agreement + '</strong></div>';
+  const table = '<table aria-label="' + esc(net.display) + ' endpoints"><thead><tr>' +
+    '<th>Endpoint</th><th>Status</th><th class="num">Latency</th><th class="num head">Head</th>' +
+    '<th class="num lag">Lag</th><th class="num up">Uptime ' + snapshot.window_h + 'h</th>' +
+    '<th class="num percentiles">p50 / p95</th><th class="history-col">Last ' + snapshot.window_h + 'h</th>' +
+    '</tr></thead><tbody>' + (endpoints.map(row).join("") ||
+    '<tr><td colspan="8" class="muted">No confirmed matches for this method.</td></tr>') + '</tbody></table>';
+  return '<section><h2>' + esc(net.display) + '<small>Chain ' + net.chain_id + '</small></h2>' +
+    '<div class="summary">' + stats + '</div><div class="wrap">' + table + '</div></section>';
+}
+function render() {
+  if (!snapshot) return;
+  showAge();
+  const nets = Object.entries(snapshot.networks).filter(([key]) => !network.value || key === network.value);
+  const focused = document.activeElement?.closest("tr.endpoint")?.dataset.index;
+  byId("root").innerHTML = nets.map(([key, net]) => renderNetwork(key, net)).join("");
+  if (focused != null) document.querySelector('tr[data-index="' + focused + '"] button')?.focus({preventScroll:true});
+  const incidents = snapshot.incidents.filter(i => !network.value || i.network === network.value);
+  const latest = snapshot.last_probe_at ?? snapshot.generated_at;
+  byId("incidents").querySelector("tbody").innerHTML = incidents.map(i =>
+    '<tr><td data-label="Network">' + esc(i.network) + '</td><td data-label="Endpoint">' + esc(i.endpoint) +
+    '</td><td data-label="Status">' + statusPill(i.status) + '</td><td data-label="Started">' + esc(stamp(i.started)) +
+    '</td><td data-label="Duration">' + (i.ended ? ago(i.ended - i.started) : "Open · " + ago(latest - i.started)) +
+    '</td><td data-label="Detail">' + esc(i.detail || "–") + '</td></tr>').join("") ||
+    '<tr><td colspan="6" class="muted">No incidents recorded in this window.</td></tr>';
+  const thresholds = snapshot.thresholds;
+  byId("thresholds").textContent = "Lagging above " + thresholds.lag_blocks + " blocks · Slow above " +
+    thresholds.slow_ms + " ms · Hash checked " + thresholds.consistency_depth + " blocks behind the best head";
+  run.hidden = !snapshot.static_export || !snapshot.endpoints.some(e => e.browser_probe && matches(e));
+  byId("probe-info").hidden = run.hidden;
+}
+byId("root").addEventListener("click", async event => {
+  const button = event.target.closest("[data-copy]");
+  if (button) {
+    try {
+      await navigator.clipboard.writeText(snapshot.endpoints[button.dataset.copy].url);
+      button.textContent = "Copied";
+    } catch {
+      const selection = window.getSelection();
+      selection.selectAllChildren(button.previousElementSibling);
+      button.textContent = "Select and copy";
+    }
+    setTimeout(() => { button.textContent = "Copy URL"; }, 2000);
+    return;
+  }
+  const tr = event.target.closest("tr.endpoint");
+  if (!tr) return;
+  const name = snapshot.endpoints[tr.dataset.index].endpoint;
+  if (expanded.has(name)) expanded.delete(name);
+  else expanded.add(name);
+  tr.nextElementSibling.hidden = !expanded.has(name);
+  tr.querySelector("button").setAttribute("aria-expanded", String(expanded.has(name)));
+});
+for (const select of [network, method, sort]) select.addEventListener("change", render);
+
+async function browserCall(url, methodName) {
+  const start = performance.now();
+  const response = await fetch(url, {
+    method: "POST", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({jsonrpc: "2.0", id: 1, method: methodName, params: []}),
+    signal: AbortSignal.timeout(6000),
+  });
+  if (response.status === 429) return {error: "Rate limited"};
+  if (!response.ok) return {error: "HTTP " + response.status};
+  const data = await response.json();
+  if (data.error || data.id !== 1 || data.jsonrpc !== "2.0" ||
+      typeof data.result !== "string" || !/^0x[0-9a-f]+$/i.test(data.result) ||
+      !Number.isSafeInteger(Number(data.result))) return {error: "RPC error"};
+  return {value: Number(data.result), ms: performance.now() - start};
+}
+async function checkEndpoint(ep) {
+  try {
+    const chain = await browserCall(ep.url, "eth_chainId");
+    if (chain.error) return chain.error;
+    if (chain.value !== snapshot.networks[ep.network].chain_id) return "Wrong chain";
+    const head = await browserCall(ep.url, "eth_blockNumber");
+    if (head.error) return head.error;
+    return ms(head.ms) + " · #" + head.value;
+  } catch {
+    return "Unavailable";
+  }
+}
+run.addEventListener("click", async () => {
+  if (checking) return;
+  checking = true;
+  run.disabled = true;
+  run.textContent = "Testing…";
+  const list = snapshot.endpoints.filter(ep => ep.browser_probe && matches(ep));
+  results.clear();
+  byId("local-note").textContent = "Checking chain IDs and block heights directly from this browser…";
+  await Promise.all(list.map(async ep => {
+    results.set(ep.endpoint, "Local · " + await checkEndpoint(ep));
+  }));
+  checking = false;
+  run.disabled = false;
+  run.textContent = "Test from my browser";
+  byId("local-note").textContent = "Local results at " + new Date().toLocaleTimeString() +
+    " appear below each latency. Browser restrictions can block a test. Snapshot statistics use server probes only.";
+  render();
+});
+async function load() {
+  if (loading) return;
+  loading = true;
+  try {
+    const res = await fetch("api/v1/status.json", {cache: "no-store", signal: AbortSignal.timeout(12000)});
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    if (!Array.isArray(data.endpoints) || !data.networks) throw new Error("Invalid snapshot");
+    if (!snapshot || !snapshot.endpoints.length) {
+      network.length = method.length = 1;
+      for (const [key, net] of Object.entries(data.networks)) network.add(new Option(net.display, key));
+      for (const probe of data.method_probes) method.add(new Option(probe.key, probe.key));
+    }
+    const changed = !snapshot || data.generated_at !== snapshot.generated_at;
+    snapshot = data;
+    byId("problem").textContent = "";
+    if (changed) render();
+  } catch (error) {
+    byId("problem").textContent = "Could not refresh data. " + error.message + ". Retrying in 30 seconds.";
+    if (!snapshot) byId("age").textContent = "No snapshot available";
+  } finally {
+    loading = false;
+    showAge();
+  }
+}
+load();
+setInterval(load, 30000);
+setInterval(showAge, 10000);
+</script>
+</body>
+</html>

@@ -8,6 +8,7 @@ import logging
 import signal
 import sys
 import threading
+from contextlib import closing
 from pathlib import Path
 
 from . import __version__
@@ -24,17 +25,19 @@ DEFAULT_CONFIG = Path(__file__).resolve().parent / "endpoints.toml"
 def _table(snapshot: dict) -> str:
     rows = []
     for net_key, net in snapshot["networks"].items():
+        consistency = net["consistency_status"].replace("_", " ")
+        if net["mismatching"]:
+            consistency += " " + ", ".join(net["mismatching"])
         rows.append(f"\n{net['display']} (chain {net['chain_id']})  best head {net['best_block']}  "
-                    f"healthy {net['endpoints_healthy']}/{net['endpoints_total']}"
-                    + (f"  consistency@{net['consistency_block']}: "
-                       + ("OK" if not net["mismatching"] else "MISMATCH " + ",".join(net["mismatching"]))
-                       if net.get("canonical_hash") else ""))
+                    f"healthy {net['endpoints_healthy']}/{net['endpoints_total']}  "
+                    f"consistency: {consistency} ({net['hash_responses']} hashes)")
         rows.append(f"  {'endpoint':26} {'status':13} {'latency':>9} {'head':>10} {'lag':>5}  {'client':22} error")
         eps = sorted((e for e in snapshot["endpoints"] if e["network"] == net_key),
                      key=lambda e: (STATUS_ORDER.index(e["status"]), e["latency_ms"] or 1e9))
         for e in eps:
             lat = f"{e['latency_ms']:.0f} ms" if e["latency_ms"] is not None else "-"
-            rows.append(f"  {e['endpoint']:26} {e['status']:13} {lat:>9} {str(e['block'] or '-'):>10} "
+            head = e['block'] if e['block'] is not None else '-'
+            rows.append(f"  {e['endpoint']:26} {e['status']:13} {lat:>9} {str(head):>10} "
                         f"{str(e['lag'] if e['lag'] is not None else '-'):>5}  {(e['client'] or '')[:22]:22} {e['error'] or ''}")
     return "\n".join(rows)
 
@@ -63,6 +66,7 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("check-config", help="validate the configuration file")
 
+    p.set_defaults(db=None, listen=None)
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -77,19 +81,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ok: {len(cfg.endpoints)} endpoints across {len(cfg.networks)} networks")
         return 0
 
-    if cmd == "once":
-        store = Store(args.db or ":memory:")
-        mon = Monitor(cfg, store)
-        mon.run_once(with_methods=args.methods)
-        print(json.dumps(mon.snapshot(), indent=1) if args.json else _table(mon.snapshot()))
-        return 0
-
-    if cmd == "export":
-        store = Store(args.db or ":memory:")
-        mon = Monitor(cfg, store)
-        mon.run_once(with_methods=args.methods)
-        out = export(mon, args.out)
-        print(f"exported to {out}")
+    if cmd in ("once", "export"):
+        with closing(Store(args.db or ":memory:")) as store:
+            mon = Monitor(cfg, store)
+            mon.run_once(with_methods=args.methods)
+            if cmd == "export":
+                print(f"exported to {export(mon, args.out)}")
+            else:
+                snap = mon.snapshot()
+                print(json.dumps(snap, indent=1) if args.json else _table(snap))
         return 0
 
     store = Store(args.db or cfg.db_path)
@@ -101,9 +101,17 @@ def main(argv: list[str] | None = None) -> int:
     def _stop(*_):
         logging.getLogger("main").info("shutting down")
         mon.stop()
-        srv.shutdown()
+        # shutdown waits for serve_forever, which runs on the signal-handling thread.
+        threading.Thread(target=srv.shutdown, daemon=True).start()
 
     signal.signal(signal.SIGINT, _stop)
     signal.signal(signal.SIGTERM, _stop)
-    srv.serve_forever()
+    try:
+        srv.serve_forever()
+    finally:
+        mon.stop()
+        srv.server_close()
+        t.join(timeout=2)
+        if not t.is_alive():
+            store.close()
     return 0

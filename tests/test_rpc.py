@@ -77,6 +77,18 @@ class RpcTests(unittest.TestCase):
         self.assertEqual(hex_to_int(5), 5)
         with self.assertRaises(ValueError):
             hex_to_int(None)
+        for invalid in [True, -1, "-0x1", "0x", "2_0"]:
+            with self.subTest(value=invalid), self.assertRaises(ValueError):
+                hex_to_int(invalid)
+
+    def test_malformed_error_and_missing_result(self):
+        with _Static(200, b'{"error":{"code":null,"message":"temporary failure"}}') as url:
+            with self.assertRaises(RpcError):
+                call(url, "eth_getLogs")
+        with _Static(200, b'{"jsonrpc":"2.0","id":1}') as url:
+            with self.assertRaises(HttpError) as cm:
+                call(url, "eth_getLogs")
+        self.assertEqual(cm.exception.kind, "bad_response")
 
 
 if __name__ == "__main__":

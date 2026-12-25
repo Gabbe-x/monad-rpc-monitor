@@ -4,8 +4,10 @@
 
 ```jsonc
 {
-  "generated_at": 1788803079.9,      // unix seconds
-  "version": "0.1.0",
+  "generated_at": 1788803079.9,      // time the feed was rendered, in Unix seconds
+  "last_probe_at": 1788803079.2,     // last completed health check, null at startup
+  "stale_after_s": 90,               // freshness deadline relative to last_probe_at
+  "version": "0.2.0",
   "interval_s": 30,
   "window_h": 24,
   "thresholds": { "lag_blocks": 20, "slow_ms": 1500, "consistency_depth": 30 },
@@ -16,6 +18,8 @@
       "best_block": 102816187,          // highest head seen this cycle
       "endpoints_total": 10, "endpoints_healthy": 6,
       "consistency_block": 102816157,   // block compared across endpoints
+      "consistency_status": "agreed",   // agreed | mismatch | insufficient | no_majority | not_checked
+      "hash_responses": 6,              // valid hashes at the requested height
       "canonical_hash": "0x…",          // majority hash at that block
       "mismatching": []                 // endpoint names that returned a different hash
     }
@@ -30,7 +34,7 @@
       "block": 102816187, "lag": 0,
       "chain_id": 143, "client": "Monad/0.16.1",
       "error": null,                    // human readable failure detail
-      "consistency": "ok",              // ok | mismatch | unavailable | null (not checked)
+      "consistency": "ok",              // ok | mismatch | inconclusive | unavailable | null
       "consistency_block": 102816157, "consistency_hash": "0x…",
       "uptime_pct": 100.0, "p50_ms": 24.1, "p95_ms": 61.0, "avg_lag": 0.1, "samples": 2880,
       "methods": {                      // null until the first method probe ran
@@ -52,13 +56,19 @@
 }
 ```
 
-`supported` in `methods` is `true`, `false` or `null`. `null` means the probe could not tell (transport error, rate limit); it is not counted either way.
+Check freshness using `last_probe_at` and `stale_after_s`. The live server uses the largest of 90 seconds, three intervals and four request timeouts. Its `/healthz` returns 503 when the snapshot is missing or stale, even if the API can still render it. `/metrics` reports the last check time or 0 at startup.
+
+Static exports set `static_export: true`, use a 1,800-second deadline, and mark bundled public URLs with `browser_probe: true`. The export includes only the HTML, JSON feed and metrics. The live server also exposes the compact endpoint list and health check.
+
+`canonical_hash` is null unless at least two hashes agree and those votes form a strict majority of valid responses. A tied vote has no `mismatching` endpoints.
+
+`supported` in `methods` is `true` for successful non-null results, `false` for unsupported methods or denied access, and `null` for inconclusive results such as timeouts, rate limits and ambiguous RPC errors.
 
 Probe keys with a suffix (`eth_getBlockByNumber:finalized`) are the same method called with a specific argument, here the `finalized` block tag.
 
 ## `GET /api/v1/endpoints`
 
-Same data, one flat object per endpoint with only: `endpoint, network, provider, url, status, latency_ms, block, lag, uptime_pct, consistency`.
+The compact feed includes `generated_at`, `last_probe_at`, `stale_after_s` and an `endpoints` array with the fields `endpoint, network, provider, url, status, latency_ms, block, lag, uptime_pct, consistency`.
 
 ## `GET /metrics`
 

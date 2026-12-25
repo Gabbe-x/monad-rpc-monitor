@@ -51,7 +51,8 @@ class IncidentTracker:
     """Turns a stream of samples into open/closed incidents and fires notifications.
 
     An endpoint enters an incident when it reports a BAD status; the incident is closed
-    once it is healthy (or merely slow / rate limited) again. Notifications are delayed
+    once it is healthy or merely slow again. Rate limits leave its state unchanged.
+    Notifications are delayed
     by `min_incident_s` so that single failed probes do not page anyone.
     """
 
@@ -67,6 +68,8 @@ class IncidentTracker:
         open_now = self.store.open_incidents()
         now = time.time()
         for s in samples:
+            if s.status == "rate_limited":
+                continue
             is_bad = s.status in BAD
             if is_bad and s.endpoint not in open_now:
                 self.store.open_incident(s.endpoint, s.network, s.status, s.error)

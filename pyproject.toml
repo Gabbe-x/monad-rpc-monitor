@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "monad-rpc-monitor"
-version = "0.1.0"
+version = "0.2.0"
 description = "Availability, latency, lag and consistency monitor for public Monad RPC endpoints, with a status page, JSON feed and Prometheus metrics."
 readme = "README.md"
 license = { text = "MIT" }
@@ -33,7 +33,7 @@ monad-rpc-monitor = "monad_rpc_monitor.cli:main"
 include = ["monad_rpc_monitor*"]
 
 [tool.setuptools.package-data]
-monad_rpc_monitor = ["endpoints.toml"]
+monad_rpc_monitor = ["endpoints.toml", "status.html"]
 
 [tool.ruff]
 line-length = 120

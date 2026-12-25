@@ -2,13 +2,15 @@
 
 Availability, latency, lag and consistency monitor for the public [Monad](https://monad.xyz) RPC endpoints.
 
-**Live status page:** https://gabbe-x.github.io/monad-rpc-monitor/ (rebuilt every 15 minutes from GitHub Actions)
+[Open the status page](https://gabbe-x.github.io/monad-rpc-monitor/) for the latest GitHub Actions snapshot. The workflow requests a check every 15 minutes. GitHub may delay or skip runs. The page marks snapshots older than 30 minutes as stale.
+
+Use the network and method filters to shortlist providers, sort by latency, lag or uptime, and expand a row to copy the URL or inspect method results. **Test from my browser** sends `eth_chainId` and `eth_blockNumber` directly to the visible public providers. They can see your IP address. Browser restrictions such as CORS can prevent a check. Local results stay in your tab and never change the published history.
 
 It polls every known keyless public endpoint on Monad **mainnet (chain 143)** and **testnet (chain 10143)** and answers the questions operators, dapp developers and wallet teams keep asking:
 
 * Which public RPCs are up right now, and how fast are they?
 * Is an endpoint serving a **stale head** (blocks behind the rest of the network)?
-* Do all endpoints **agree on the chain**? A finalized block is fetched from every endpoint and its hash compared against the majority.
+* Do endpoints **agree on the chain**? A block behind the head is fetched from each responding endpoint and its hash compared against the majority.
 * Which **JSON-RPC methods** does each provider actually serve (`eth_getLogs`, `eth_getBlockReceipts`, `debug_traceBlockByNumber`, `finalized` tag, …)?
 * Is a provider **rate limiting** free traffic (HTTP 429) rather than down?
 * What was the uptime and p50/p95 latency over the last 24 hours?
@@ -33,7 +35,7 @@ python3 -m monad_rpc_monitor serve --listen 127.0.0.1:8080
 Example of `once` against live endpoints:
 
 ```
-Monad Mainnet (chain 143)  best head 102816079  healthy 7/9  consistency@102816049: OK
+Monad Mainnet (chain 143)  best head 102816079  healthy 7/9  consistency: agreed (7 hashes)
   endpoint                   status          latency       head   lag  client                 error
   monad-foundation           healthy           21 ms  102816079     0  Monad/0.16.1
   ankr                       healthy           33 ms  102816079     0  Monad/0.16.1
@@ -83,16 +85,18 @@ Every cycle (30 s by default) each endpoint is asked for `eth_chainId`, `eth_blo
 | `healthy` | Answers, right chain id, within `lag_blocks` of the best head, faster than `slow_ms`. |
 | `slow` | Healthy but `eth_blockNumber` took longer than `slow_ms` (1500 ms). |
 | `lagging` | Head is more than `lag_blocks` (20) behind the best head seen on any endpoint this cycle. |
-| `rate_limited` | HTTP 429. Counted separately so free tiers are not reported as outages. |
+| `rate_limited` | HTTP 429 or an explicit JSON-RPC rate limit. Counted separately from outages. |
 | `degraded` | Answers but with a JSON-RPC error, an unparsable payload, or a **block hash that disagrees with the majority**. |
 | `wrong_chain` | `eth_chainId` does not match the configured network. |
 | `down` | Transport failure: DNS, timeout, connection refused, HTTP 5xx / 4xx. |
 
-**Consistency check.** The block at `best_head - consistency_depth` (30 by default; MonadBFT finalizes in ~2 blocks, the margin covers caching gateways) is fetched from every responsive endpoint. The most common hash is treated as canonical; any endpoint returning a different hash is flagged `degraded` and listed under the network's `mismatching`.
+**Consistency check.** For the block at `best_head - consistency_depth` (30 blocks by default), only valid hashes at the requested height on the right chain count. A strict majority of responses and at least two matching hashes are required to flag a minority endpoint as `degraded`. A tie or a single response is inconclusive.
 
-**Method support.** Every `method_probe_every` cycles (6 minutes by default) each responsive endpoint is asked for 22 representative methods and tags. A method counts as supported when the node answers without "method not found" / "not supported" style errors. Gateways that answer unknown methods with HTTP 400 and a JSON-RPC error body (dRPC, Tenderly, …) are handled.
+**Method support.** Every `method_probe_every` cycles (about 6 minutes by default), responsive endpoints are asked for 22 representative methods and tags. A successful non-null result confirms support. Explicit access restrictions count as unavailable. Ambiguous failures and rate limits stay unknown. The details show when methods were last tested.
 
-Uptime is the share of `healthy` + `slow` samples in the history window (24 h). Samples are stored in SQLite so figures survive restarts.
+Uptime is the share of `healthy` + `slow` samples in the history window (24 h). The sample count and gaps are visible. Scheduled samples can be sparse. Run `serve` for continuous checks and SQLite history.
+
+If publication stops, check [Status page runs](https://github.com/Gabbe-x/monad-rpc-monitor/actions/workflows/status-page.yml). [GitHub can disable public scheduled workflows after 60 days without repository activity](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows). Re-enable the workflow and use **Run workflow** on `main` to refresh immediately.
 
 ## Alerts
 
@@ -115,7 +119,7 @@ Prometheus users can instead scrape `/metrics` and use the rules in [`contrib/pr
 | `/api/v1/status.json` | Full snapshot: networks, endpoints with uptime / percentiles / timeline / method support, incidents. |
 | `/api/v1/endpoints` | Compact list: one object per endpoint with status, latency, head, lag, uptime. |
 | `/metrics` | Prometheus exposition. |
-| `/healthz` | 200 once the first cycle completed. |
+| `/healthz` | 200 while probes are fresh, 503 at startup or after the freshness deadline. |
 
 Field reference: [`docs/API.md`](docs/API.md).
 
@@ -132,12 +136,12 @@ url = "http://10.0.0.5:8080"
 headers = { Authorization = "Bearer ..." }
 ```
 
-Adding a new network is just another `[networks.<name>]` entry with its `chain_id`.
+The feed includes endpoint URLs. Use headers for secrets and keep private configurations off public pages. Adding a new network takes a `[networks.<name>]` entry with its `chain_id`.
 
 ## Development
 
 ```bash
-python3 -m unittest discover -v     # 25 tests; a fake JSON-RPC node is spun up locally, no network needed
+python3 -m unittest discover -v     # Uses local fake JSON-RPC nodes
 ```
 
 Pull requests adding public endpoints are welcome. Please only add endpoints that work without an API key.

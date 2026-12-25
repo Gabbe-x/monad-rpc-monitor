@@ -6,7 +6,7 @@ groups:
   - name: monad-rpc
     rules:
       - alert: MonadRpcEndpointDown
-        expr: monad_rpc_up == 0
+        expr: monad_rpc_status{status="down"} == 1
         for: 3m
         labels: { severity: warning }
         annotations:

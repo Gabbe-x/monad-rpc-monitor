@@ -25,6 +25,7 @@ class Monitor:
         self._latest: list[Sample] = []
         self._summaries: dict[str, NetworkSummary] = {}
         self._cycle = 0
+        self._last_probe_at: float | None = None
         self._stop = threading.Event()
         self.started_at = time.time()
 
@@ -33,11 +34,13 @@ class Monitor:
     def run_once(self, *, with_methods: bool = False) -> None:
         t0 = time.perf_counter()
         samples, summaries = run_cycle(self.cfg)
+        probed_at = time.time()
         self.store.add_samples(samples)
         self.tracker.observe(samples)
         with self._lock:
             self._latest = samples
             self._summaries = summaries
+            self._last_probe_at = probed_at
             self._cycle += 1
         log.info(
             "cycle %d done in %.1fs: %s",
@@ -46,16 +49,15 @@ class Monitor:
             ", ".join(f"{n}: {s.endpoints_healthy}/{s.endpoints_total} healthy @ {s.best_block}" for n, s in summaries.items()),
         )
         if with_methods:
-            self._probe_methods(samples, summaries)
+            self._probe_methods(samples)
         self.store.prune(self.cfg.history_window_h * 3600 * 2)
 
-    def _probe_methods(self, samples: list[Sample], summaries: dict[str, NetworkSummary]) -> None:
+    def _probe_methods(self, samples: list[Sample]) -> None:
         eps = {e.name: e for e in self.cfg.endpoints}
         targets = [s for s in samples if s.status in ("healthy", "slow", "lagging")]
 
         def work(s: Sample):
-            head = summaries[s.network].best_block or s.block or 0
-            return s.endpoint, probe_methods(eps[s.endpoint], self.cfg.thresholds, head)
+            return s.endpoint, probe_methods(eps[s.endpoint], self.cfg.thresholds, s.block or 0, self._stop)
 
         with ThreadPoolExecutor(max_workers=8) as pool:
             for name, result in pool.map(work, targets):
@@ -67,12 +69,12 @@ class Monitor:
     def run_forever(self) -> None:
         every = max(1, self.cfg.thresholds.method_probe_every)
         while not self._stop.is_set():
-            started = time.time()
+            started = time.monotonic()
             try:
                 self.run_once(with_methods=(self._cycle % every == 0))
             except Exception:  # noqa: BLE001 - keep the loop alive no matter what
                 log.exception("cycle failed")
-            elapsed = time.time() - started
+            elapsed = time.monotonic() - started
             self._stop.wait(max(1.0, self.cfg.interval_s - elapsed))
 
     def stop(self) -> None:
@@ -80,11 +82,22 @@ class Monitor:
 
     # --- snapshot for API / page ------------------------------------------
 
+    @property
+    def stale_after_s(self) -> float:
+        return max(3 * self.cfg.interval_s, 90, 4 * self.cfg.thresholds.timeout_s)
+
+    def is_fresh(self) -> bool:
+        with self._lock:
+            if not self._latest or self._last_probe_at is None:
+                return False
+            return time.time() - self._last_probe_at <= self.stale_after_s
+
     def snapshot(self) -> dict:
         window_s = self.cfg.history_window_h * 3600
         with self._lock:
             samples = list(self._latest)
             summaries = dict(self._summaries)
+            last_probe_at = self._last_probe_at
         eps = {e.name: e for e in self.cfg.endpoints}
         endpoints = []
         for s in samples:
@@ -104,6 +117,8 @@ class Monitor:
             endpoints.append(d)
         return {
             "generated_at": time.time(),
+            "last_probe_at": last_probe_at,
+            "stale_after_s": self.stale_after_s,
             "version": __version__,
             "interval_s": self.cfg.interval_s,
             "window_h": self.cfg.history_window_h,

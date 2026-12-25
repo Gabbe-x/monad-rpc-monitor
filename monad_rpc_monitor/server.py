@@ -45,12 +45,14 @@ def make_handler(monitor: Monitor):
                     {k: e[k] for k in ("endpoint", "network", "provider", "url", "status", "latency_ms", "block", "lag", "uptime_pct", "consistency")}
                     for e in snap["endpoints"]
                 ]
-                self._send(200, json.dumps({"generated_at": snap["generated_at"], "endpoints": slim}).encode(), "application/json")
+                feed = {k: snap[k] for k in ("generated_at", "last_probe_at", "stale_after_s")}
+                feed["endpoints"] = slim
+                self._send(200, json.dumps(feed).encode(), "application/json")
             elif path == "/metrics":
                 self._send(200, metrics.render(monitor.snapshot()).encode(), "text/plain; version=0.0.4; charset=utf-8")
             elif path == "/healthz":
-                ok = bool(monitor.snapshot()["endpoints"])
-                self._send(200 if ok else 503, b"ok\n" if ok else b"no data yet\n", "text/plain")
+                ok = monitor.is_fresh()
+                self._send(200 if ok else 503, b"ok\n" if ok else b"no recent probe\n", "text/plain")
             else:
                 self._send(404, b"not found\n", "text/plain")
 

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
+import statistics
 import threading
 import time
 from dataclasses import dataclass
@@ -89,18 +91,12 @@ class Store:
         lats = sorted(l for _, l, _ in rows if l is not None)
         lags = [g for _, _, g in rows if g is not None]
 
-        def pct(p: float) -> float | None:
-            if not lats:
-                return None
-            idx = min(len(lats) - 1, int(round(p * (len(lats) - 1))))
-            return lats[idx]
-
         return UptimeStats(
             samples=n,
             ok=ok,
             uptime_pct=(100.0 * ok / n) if n else None,
-            p50_ms=pct(0.5),
-            p95_ms=pct(0.95),
+            p50_ms=statistics.median(lats) if lats else None,
+            p95_ms=lats[math.ceil(0.95 * len(lats)) - 1] if lats else None,
             avg_lag=(sum(lags) / len(lags)) if lags else None,
         )
 
@@ -128,8 +124,7 @@ class Store:
                 acc[i].append(lat)
         for i, b in enumerate(out):
             if acc[i]:
-                srt = sorted(acc[i])
-                b["latency_ms"] = srt[len(srt) // 2]
+                b["latency_ms"] = statistics.median(acc[i])
         return out
 
     # --- method support ----------------------------------------------------

@@ -77,7 +77,7 @@ class RpcTests(unittest.TestCase):
         self.assertEqual(hex_to_int(5), 5)
         with self.assertRaises(ValueError):
             hex_to_int(None)
-        for invalid in [True, -1, "-0x1", "0x", "2_0"]:
+        for invalid in [True, -1, "-0x1", "0x", "2_0", 2**63, hex(2**63), "0x" + "f" * 100]:
             with self.subTest(value=invalid), self.assertRaises(ValueError):
                 hex_to_int(invalid)
 

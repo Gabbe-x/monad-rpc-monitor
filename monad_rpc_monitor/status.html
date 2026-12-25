@@ -153,6 +153,7 @@ footer { margin-top: 26px; gap: 8px 24px }
       <select id="sort" aria-label="Sort endpoints">
         <option value="uptime">Highest uptime</option>
         <option value="latency">Lowest latency</option>
+        <option value="local" disabled>Fastest in my browser</option>
         <option value="lag">Lowest lag</option>
         <option value="name">Name A–Z</option>
       </select>
@@ -240,7 +241,9 @@ function matches(ep) {
 }
 function sortedEndpoints(list) {
   const byLatency = (a,b) => (a.latency_ms ?? Infinity) - (b.latency_ms ?? Infinity);
+  const localTime = e => results.get(e.endpoint)?.latency ?? Infinity;
   return list.sort((a,b) => {
+    if (sort.value === "local") return localTime(a) - localTime(b) || byLatency(a,b);
     if (sort.value === "name") return a.endpoint.localeCompare(b.endpoint);
     if (sort.value === "lag") return (a.lag ?? Infinity) - (b.lag ?? Infinity) || byLatency(a,b);
     if (sort.value === "latency") return byLatency(a,b);
@@ -263,8 +266,8 @@ const uptime = ep => ep.uptime_pct == null ? "–" : ep.uptime_pct.toFixed(2) + 
 function row(ep) {
   const index = snapshot.endpoints.indexOf(ep);
   const local = results.get(ep.endpoint);
-  const name = ep.network === "testnet" ? ep.endpoint.replace(/^testnet-/, "") : ep.endpoint;
-  const localText = local ? '<small class="local">' + esc(local) + '</small>' : "";
+  const name = ep.endpoint === "monad-foundation-2" ? "rpc2.monad.xyz" : ep.endpoint.replace(/^testnet-/, "");
+  const localText = local ? '<small class="local">Local · ' + esc(local.text) + '</small>' : "";
   return '<tr class="endpoint" data-index="' + index + '"><td>' +
     '<button class="name" aria-controls="detail-' + index + '" aria-expanded="' + expanded.has(ep.endpoint) + '">' +
     esc(name) + '</button><small>' + esc(ep.provider) + '</small></td>' +
@@ -277,15 +280,17 @@ function row(ep) {
 function renderNetwork(key, net) {
   const endpoints = sortedEndpoints(snapshot.endpoints.filter(e => e.network === key && matches(e)));
   const votes = net.hash_responses ?? snapshot.endpoints.filter(e => e.network === key && e.consistency_hash).length;
+  const sources = net.hash_sources ?? votes;
   let agreement = "Insufficient data";
   if (net.consistency_status === "no_majority") agreement = "No majority";
-  else if (net.canonical_hash && votes >= 2) {
-    agreement = net.mismatching.length ? net.mismatching.length + " divergent" : votes + " agree";
+  else if (net.canonical_hash && sources >= 2) {
+    agreement = net.mismatching.length ? net.mismatching.length + " divergent" : sources + " sources agree";
   }
   const stats =
     '<div class="card"><small>Best head</small><strong>' + number(net.best_block) + '</strong></div>' +
     '<div class="card"><small>Healthy RPCs</small><strong>' + net.endpoints_healthy + ' / ' + net.endpoints_total + '</strong></div>' +
-    '<div class="card"><small>Hash agreement</small><strong title="Block ' + number(net.consistency_block) + '">' + agreement + '</strong></div>';
+    '<div class="card"><small>Hash agreement</small><strong title="Block ' + number(net.consistency_block) +
+    ' · ' + count(votes, "response") + ' · ' + count(sources, "source") + '">' + agreement + '</strong></div>';
   const table = '<table aria-label="' + esc(net.display) + ' endpoints"><thead><tr>' +
     '<th>Endpoint</th><th>Status</th><th class="num">Latency</th><th class="num head">Head</th>' +
     '<th class="num lag">Lag</th><th class="num up">Uptime ' + snapshot.window_h + 'h</th>' +
@@ -359,13 +364,13 @@ async function browserCall(url, methodName) {
 async function checkEndpoint(ep) {
   try {
     const chain = await browserCall(ep.url, "eth_chainId");
-    if (chain.error) return chain.error;
-    if (chain.value !== snapshot.networks[ep.network].chain_id) return "Wrong chain";
+    if (chain.error) return {text: chain.error};
+    if (chain.value !== snapshot.networks[ep.network].chain_id) return {text: "Wrong chain"};
     const head = await browserCall(ep.url, "eth_blockNumber");
-    if (head.error) return head.error;
-    return ms(head.ms) + " · #" + head.value;
+    if (head.error) return {text: head.error};
+    return {text: ms(head.ms) + " · #" + head.value, latency: head.ms};
   } catch {
-    return "Unavailable";
+    return {text: "Unavailable"};
   }
 }
 run.addEventListener("click", async () => {
@@ -375,15 +380,21 @@ run.addEventListener("click", async () => {
   run.textContent = "Testing…";
   const list = snapshot.endpoints.filter(ep => ep.browser_probe && matches(ep));
   results.clear();
+  render();
   byId("local-note").textContent = "Checking chain IDs and block heights directly from this browser…";
   await Promise.all(list.map(async ep => {
-    results.set(ep.endpoint, "Local · " + await checkEndpoint(ep));
+    results.set(ep.endpoint, await checkEndpoint(ep));
   }));
   checking = false;
   run.disabled = false;
   run.textContent = "Test from my browser";
-  byId("local-note").textContent = "Local results at " + new Date().toLocaleTimeString() +
-    " appear below each latency. Browser restrictions can block a test. Snapshot statistics use server probes only.";
+  const ok = [...results.values()].filter(r => r.latency != null).length;
+  sort.querySelector('[value="local"]').disabled = !ok;
+  if (!ok && sort.value === "local") sort.value = "uptime";
+  byId("local-note").textContent = "Local results at " + new Date().toLocaleString() +
+    " · " + ok + "/" + list.length + " RPCs answered. " +
+    (ok ? "Sort by “Fastest in my browser” to compare. " : "") +
+    "Browser restrictions can block a test. Snapshot statistics use server probes only.";
   render();
 });
 async function load() {

@@ -112,8 +112,11 @@ def call(
 
 
 def hex_to_int(value: Any) -> int:
-    if type(value) is int and value >= 0:
+    # Chain IDs and block numbers in this monitor must also fit SQLite INTEGER.
+    if type(value) is int and 0 <= value < 2**63:
         return value
-    if isinstance(value, str) and re.fullmatch(r"(?:0[xX])?[0-9a-fA-F]+", value):
-        return int(value, 16)
-    raise ValueError(f"cannot parse {value!r} as hex integer")
+    if isinstance(value, str) and re.fullmatch(r"(?:0[xX])?[0-9a-fA-F]{1,16}", value):
+        parsed = int(value, 16)
+        if parsed < 2**63:
+            return parsed
+    raise ValueError("invalid or out-of-range block number or chain ID")

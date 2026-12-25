@@ -23,6 +23,13 @@ def sample(ep, status, ts=None, latency=10.0, lag=0, net="net"):
 
 
 class StoreTests(unittest.TestCase):
+    def test_even_sample_median_agrees_between_timeline_and_summary(self):
+        st = Store()
+        self.addCleanup(st.close)
+        st.add_samples([sample("a", "healthy", latency=10), sample("a", "healthy", latency=40)])
+        self.assertEqual(st.uptime("a", 3600).p50_ms, 25.0)
+        self.assertEqual(st.series("a", 3600, buckets=1)[0]["latency_ms"], 25.0)
+
     def test_uptime_and_percentiles(self):
         st = Store()
         self.addCleanup(st.close)

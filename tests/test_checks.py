@@ -62,6 +62,29 @@ class RunCycleTests(unittest.TestCase):
         self.assertIsNone(summaries["net"].canonical_hash)
         self.assertEqual(summaries["net"].mismatching, [])
 
+    def test_aliases_do_not_create_a_false_majority(self):
+        with FakeNode() as a, FakeNode() as b, FakeNode(hash_seed="bb") as c:
+            cfg = make_config({"a": a, "b": b, "c": c})
+            cfg.endpoints[0].provider = "Provider A"
+            cfg.endpoints[1].provider = "provider a"
+            cfg.endpoints[2].provider = "Provider B"
+            samples, summaries = run_cycle(cfg)
+        summary = summaries["net"]
+        self.assertEqual(summary.hash_responses, 3)
+        self.assertEqual(summary.hash_sources, 2)
+        self.assertEqual(summary.consistency_status, "no_majority")
+        self.assertTrue(all(s.consistency == "inconclusive" for s in samples))
+
+    def test_conflicting_aliases_do_not_cast_their_own_vote(self):
+        with FakeNode() as a, FakeNode(hash_seed="bb") as b, FakeNode() as c, FakeNode() as d:
+            cfg = make_config({"a": a, "b": b, "c": c, "d": d})
+            cfg.endpoints[0].provider = cfg.endpoints[1].provider = "Provider A"
+            _, summaries = run_cycle(cfg)
+        summary = summaries["net"]
+        self.assertEqual(summary.hash_sources, 3)
+        self.assertEqual(summary.mismatching, ["b"])
+        self.assertEqual(summary.consistency_status, "mismatch")
+
     def test_malformed_or_wrong_block_does_not_vote(self):
         with FakeNode() as a, FakeNode() as b:
             handle = b.handle

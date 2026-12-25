@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, asdict
 from threading import Event
@@ -76,6 +77,7 @@ class NetworkSummary:
     canonical_hash: str | None = None
     mismatching: list[str] = field(default_factory=list)
     hash_responses: int = 0
+    hash_sources: int = 0
     consistency_status: str = "not_checked"
 
     def to_dict(self) -> dict:
@@ -236,7 +238,9 @@ def run_cycle(cfg: Config, *, workers: int = 16) -> tuple[list[Sample], dict[str
             candidates = [s for s in group if s.status in ("healthy", "slow", "lagging")]
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 results = list(pool.map(lambda s: _probe_block_hash(ep_by_name[s.endpoint], thr, target), candidates))
-            hashes: dict[str, int] = {}
+            # Multiple endpoints can be aliases of the same upstream. A provider
+            # gets at most one vote, and conflicting aliases cannot cast a vote.
+            sources: dict[tuple[str, str], set[str]] = {}
             for s, (h, err) in zip(candidates, results):
                 s.consistency_block = target
                 if h is None:
@@ -246,13 +250,17 @@ def run_cycle(cfg: Config, *, workers: int = 16) -> tuple[list[Sample], dict[str
                         s.error = f"consistency check: {err}"
                 else:
                     s.consistency_hash = h
-                    hashes[h] = hashes.get(h, 0) + 1
+                    ep = ep_by_name[s.endpoint]
+                    provider = ep.provider.strip().casefold()
+                    key = ("provider", provider) if provider else ("url", ep.url)
+                    sources.setdefault(key, set()).add(h)
+                    summary.hash_responses += 1
             summary.consistency_block = target
-            summary.hash_responses = sum(hashes.values())
+            summary.hash_sources = len(sources)
+            hashes = Counter(next(iter(values)) for values in sources.values() if len(values) == 1)
             canonical, votes = max(hashes.items(), key=lambda kv: kv[1], default=(None, 0))
-            if votes >= 2 and votes * 2 > summary.hash_responses:
+            if votes >= 2 and votes * 2 > summary.hash_sources:
                 summary.canonical_hash = canonical
-                summary.consistency_status = "agreed" if len(hashes) == 1 else "mismatch"
                 for s in candidates:
                     if s.consistency_hash is None:
                         continue
@@ -263,8 +271,9 @@ def run_cycle(cfg: Config, *, workers: int = 16) -> tuple[list[Sample], dict[str
                         s.status = "degraded"
                         s.error = f"block {target} hash differs from majority"
                         summary.mismatching.append(s.endpoint)
+                summary.consistency_status = "mismatch" if summary.mismatching else "agreed"
             else:
-                summary.consistency_status = "insufficient" if summary.hash_responses < 2 else "no_majority"
+                summary.consistency_status = "insufficient" if summary.hash_sources < 2 else "no_majority"
                 for s in candidates:
                     if s.consistency_hash is not None:
                         s.consistency = "inconclusive"

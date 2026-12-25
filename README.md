@@ -4,7 +4,7 @@ Availability, latency, lag and consistency monitor for the public [Monad](https:
 
 [Open the status page](https://gabbe-x.github.io/monad-rpc-monitor/) for the latest GitHub Actions snapshot. The workflow requests a check every 15 minutes. GitHub may delay or skip runs. The page marks snapshots older than 30 minutes as stale.
 
-Use the network and method filters to shortlist providers, sort by latency, lag or uptime, and expand a row to copy the URL or inspect method results. **Test from my browser** sends `eth_chainId` and `eth_blockNumber` directly to the visible public providers. They can see your IP address. Browser restrictions such as CORS can prevent a check. Local results stay in your tab and never change the published history.
+Use the network and method filters to shortlist providers, sort by latency, lag or uptime, and expand a row to copy the URL or inspect method results. **Test from my browser** sends `eth_chainId` and `eth_blockNumber` directly to the visible public providers. They can see your IP address. Browser restrictions such as CORS can prevent a check. Choose **Fastest in my browser** to sort successful local checks first. Local results stay in your tab and never change the published history.
 
 It polls every known keyless public endpoint on Monad **mainnet (chain 143)** and **testnet (chain 10143)** and answers the questions operators, dapp developers and wallet teams keep asking:
 
@@ -35,7 +35,7 @@ python3 -m monad_rpc_monitor serve --listen 127.0.0.1:8080
 Example of `once` against live endpoints:
 
 ```
-Monad Mainnet (chain 143)  best head 102816079  healthy 7/9  consistency: agreed (7 hashes)
+Monad Mainnet (chain 143)  best head 102816079  healthy 7/9  consistency: agreed (7 hashes, 5 sources)
   endpoint                   status          latency       head   lag  client                 error
   monad-foundation           healthy           21 ms  102816079     0  Monad/0.16.1
   ankr                       healthy           33 ms  102816079     0  Monad/0.16.1
@@ -90,7 +90,9 @@ Every cycle (30 s by default) each endpoint is asked for `eth_chainId`, `eth_blo
 | `wrong_chain` | `eth_chainId` does not match the configured network. |
 | `down` | Transport failure: DNS, timeout, connection refused, HTTP 5xx / 4xx. |
 
-**Consistency check.** For the block at `best_head - consistency_depth` (30 blocks by default), only valid hashes at the requested height on the right chain count. A strict majority of responses and at least two matching hashes are required to flag a minority endpoint as `degraded`. A tie or a single response is inconclusive.
+**Consistency check.** For the block at `best_head - consistency_depth` (30 blocks by default), only valid hashes at the requested height on the right chain count. Each provider has at most one vote, even if several URLs are aliases. Conflicting aliases abstain. A strict majority of sources and at least two matching votes are required to flag a minority endpoint as `degraded`. A tie or only one source is inconclusive.
+
+The bundled aliases follow the Monad [mainnet](https://docs.monad.xyz/developer-essentials/network-information) and [testnet](https://docs.monad.xyz/developer-essentials/testnet) network pages. Grouping uses the provider label, or the URL if the label is empty. The historical endpoint key `monad-foundation-2` remains stable for consumers of `rpc2.monad.xyz`, now listed as Goldsky Edge.
 
 **Method support.** Every `method_probe_every` cycles (about 6 minutes by default), responsive endpoints are asked for 22 representative methods and tags. A successful non-null result confirms support. Explicit access restrictions count as unavailable. Ambiguous failures and rate limits stay unknown. The details show when methods were last tested.
 

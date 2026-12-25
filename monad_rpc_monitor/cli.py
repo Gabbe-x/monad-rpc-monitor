@@ -30,7 +30,7 @@ def _table(snapshot: dict) -> str:
             consistency += " " + ", ".join(net["mismatching"])
         rows.append(f"\n{net['display']} (chain {net['chain_id']})  best head {net['best_block']}  "
                     f"healthy {net['endpoints_healthy']}/{net['endpoints_total']}  "
-                    f"consistency: {consistency} ({net['hash_responses']} hashes)")
+                    f"consistency: {consistency} ({net['hash_responses']} hashes, {net['hash_sources']} sources)")
         rows.append(f"  {'endpoint':26} {'status':13} {'latency':>9} {'head':>10} {'lag':>5}  {'client':22} error")
         eps = sorted((e for e in snapshot["endpoints"] if e["network"] == net_key),
                      key=lambda e: (STATUS_ORDER.index(e["status"]), e["latency_ms"] or 1e9))

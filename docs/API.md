@@ -20,6 +20,7 @@
       "consistency_block": 102816157,   // block compared across endpoints
       "consistency_status": "agreed",   // agreed | mismatch | insufficient | no_majority | not_checked
       "hash_responses": 6,              // valid hashes at the requested height
+      "hash_sources": 4,                // distinct sources returning those hashes
       "canonical_hash": "0x…",          // majority hash at that block
       "mismatching": []                 // endpoint names that returned a different hash
     }
@@ -60,7 +61,9 @@ Check freshness using `last_probe_at` and `stale_after_s`. The live server uses 
 
 Static exports set `static_export: true`, use a 1,800-second deadline, and mark bundled public URLs with `browser_probe: true`. The export includes only the HTML, JSON feed and metrics. The live server also exposes the compact endpoint list and health check.
 
-`canonical_hash` is null unless at least two hashes agree and those votes form a strict majority of valid responses. A tied vote has no `mismatching` endpoints.
+`canonical_hash` is null unless at least two sources agree and those votes form a strict majority of responding sources. Endpoints with the same provider label share one vote. If they disagree, the source abstains but remains in the denominator. Without a provider label the URL identifies the source. A tied vote has no `mismatching` endpoints.
+
+`p50_ms` is the median, averaging the middle two latencies for an even sample count. `p95_ms` uses the nearest-rank method.
 
 `supported` in `methods` is `true` for successful non-null results, `false` for unsupported methods or denied access, and `null` for inconclusive results such as timeouts, rate limits and ambiguous RPC errors.
 
